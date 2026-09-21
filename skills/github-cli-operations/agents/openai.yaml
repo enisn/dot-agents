@@ -1,0 +1,4 @@
+interface:
+  display_name: "GitHub CLI Operations"
+  short_description: "Run GitHub workflows through the gh CLI"
+  default_prompt: "Use $github-cli-operations to complete this GitHub operation through the gh CLI."

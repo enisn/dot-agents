@@ -1,0 +1,311 @@
+#!/usr/bin/env bash
+# agents-sync: keep ~/.agents in sync across computers and link its skills
+# into the agent harnesses that don't read ~/.agents/skills on their own.
+set -u
+
+AGENTS_HOME="${AGENTS_HOME:-$HOME/.agents}"
+SKILLS="$AGENTS_HOME/skills"
+DRY_RUN=0
+CHANGES=0
+
+say() { printf '%s\n' "$*"; }
+warn() { printf 'skip    %s\n' "$*"; }
+error() { printf 'error   %s\n' "$*" >&2; }
+
+# did <verb> <detail>: report a change that was made (or would be, with -n).
+did() {
+  CHANGES=$((CHANGES + 1))
+  if [ "$DRY_RUN" -eq 1 ]; then printf 'would %-7s %s\n' "$1" "$2"
+  else printf '%-7s %s\n' "$1" "$2"; fi
+}
+
+same_content() { diff -rq "$1" "$2" >/dev/null 2>&1; }
+
+# ------------------------------------------------------------- harnesses ---
+
+# Harnesses that do NOT read ~/.agents/skills themselves. Each line is
+# "<folder that shows the harness is installed>|<its skills folder>".
+link_targets() {
+  say "$HOME/.claude|$HOME/.claude/skills"
+  say "$HOME/.kiro|$HOME/.kiro/skills"
+  say "$HOME/.gemini/config|$HOME/.gemini/config/skills"
+  say "$HOME/.gemini/antigravity-cli|$HOME/.gemini/antigravity-cli/skills"
+}
+
+# Harnesses that DO read ~/.agents/skills themselves. A copy of a shared skill
+# in one of these folders is redundant and can drift from the shared version.
+native_dirs() {
+  local config="${XDG_CONFIG_HOME:-$HOME/.config}"
+  say "$HOME/.codex/skills"
+  say "$HOME/.cursor/skills"
+  say "$HOME/.gemini/skills"
+  say "$config/opencode/skills"
+  say "$config/opencode/skill"
+  say "$HOME/.copilot/skills"
+}
+
+# ------------------------------------------------------------------ link ---
+
+# True when a symlink's destination is inside our skills folder, which is how
+# we tell links we manage from links somebody else made.
+is_ours() {
+  case "$(readlink "$1")" in "$SKILLS"/*) return 0 ;; *) return 1 ;; esac
+}
+
+link_into() {
+  local target="$1" src name dst
+  for src in "$SKILLS"/*/; do
+    src="${src%/}"
+    [ -f "$src/SKILL.md" ] || continue
+    name="${src##*/}"
+    dst="$target/$name"
+    if [ -L "$dst" ]; then
+      [ "$(readlink "$dst")" = "$src" ] && continue
+      if is_ours "$dst"; then
+        did relink "$dst -> $src"
+        [ "$DRY_RUN" -eq 1 ] || { rm "$dst" && ln -s "$src" "$dst" || return 1; }
+      else
+        warn "$dst is a symlink to $(readlink "$dst"), not managed by agents-sync"
+      fi
+    elif [ -e "$dst" ]; then
+      if same_content "$dst" "$src"; then
+        warn "$dst is a real copy identical to the shared skill; run 'agents-sync dedupe' to replace it with a link"
+      else
+        warn "$dst is a real folder that differs from the shared skill; merge it by hand"
+      fi
+    else
+      did link "$dst -> $src"
+      [ "$DRY_RUN" -eq 1 ] || { mkdir -p "$target" && ln -s "$src" "$dst" || return 1; }
+    fi
+  done
+  # Remove links of ours whose skill is gone.
+  for dst in "$target"/*; do
+    [ -L "$dst" ] && [ ! -e "$dst" ] && is_ours "$dst" || continue
+    did prune "$dst (skill no longer exists)"
+    [ "$DRY_RUN" -eq 1 ] || rm "$dst" || return 1
+  done
+}
+
+cmd_link() {
+  local installed target before="$CHANGES"
+  while IFS='|' read -r installed target; do
+    [ -d "$installed" ] || continue
+    link_into "$target" || return 1
+  done <<EOF
+$(link_targets)
+EOF
+  [ "$CHANGES" -gt "$before" ] || say "links up to date"
+}
+
+# ---------------------------------------------------------------- dedupe ---
+
+# dedupe_dir <folder> <relink: yes|no>
+# Moves real copies of shared skills out of <folder> into the backup folder,
+# but only when they are byte-identical to the shared version.
+dedupe_dir() {
+  local dir="$1" relink="$2" src name dst rel backup
+  for src in "$SKILLS"/*/; do
+    src="${src%/}"
+    [ -f "$src/SKILL.md" ] || continue
+    name="${src##*/}"
+    dst="$dir/$name"
+    [ -d "$dst" ] && [ ! -L "$dst" ] || continue
+    if ! same_content "$dst" "$src"; then
+      warn "$dst differs from the shared skill; merge it by hand"
+      continue
+    fi
+    rel="${dst#"$HOME"/}"; rel="${rel#/}"
+    backup="$BACKUP_DIR/$rel"
+    if [ "$relink" = yes ]; then did replace "$dst with a link (copy kept in $backup)"
+    else did remove "$dst (copy kept in $backup)"; fi
+    [ "$DRY_RUN" -eq 1 ] && continue
+    mkdir -p "${backup%/*}" && mv "$dst" "$backup" || return 1
+    [ "$relink" = no ] || ln -s "$src" "$dst" || return 1
+  done
+}
+
+cmd_dedupe() {
+  local installed target dir
+  BACKUP_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/agents-sync/backup/$(date +%Y%m%d-%H%M%S)"
+  while IFS='|' read -r installed target; do
+    [ -d "$target" ] || continue
+    dedupe_dir "$target" yes || return 1
+  done <<EOF
+$(link_targets)
+EOF
+  while IFS= read -r dir; do
+    [ -d "$dir" ] || continue
+    dedupe_dir "$dir" no || return 1
+  done <<EOF
+$(native_dirs)
+EOF
+  [ "$CHANGES" -gt 0 ] || say "no duplicate copies found"
+}
+
+# ------------------------------------------------------------------ sync ---
+
+repo() { git -C "$AGENTS_HOME" "$@"; }
+
+indent() { sed 's/^/          /'; }
+
+# git prints these paths relative to the repository, so look from inside it.
+rebase_in_progress() {
+  ( cd "$AGENTS_HOME" &&
+    { [ -d "$(git rev-parse --git-path rebase-merge)" ] ||
+      [ -d "$(git rev-parse --git-path rebase-apply)" ]; } )
+}
+
+# Commit local changes, take the remote's changes, push ours. Fails when the
+# remote can't be reached or both sides changed the same file; local work is
+# committed and kept in either case.
+git_sync() {
+  local changes upstream remote_before remote_after ahead out files
+  if [ ! -e "$AGENTS_HOME/.git" ]; then
+    say "git     $AGENTS_HOME is not a git repository; skipping sync"
+    return 0
+  fi
+
+  changes="$(repo status --porcelain | wc -l | tr -d ' ')"
+  if [ "$changes" -gt 0 ]; then
+    did commit "$changes local change(s)"
+    if [ "$DRY_RUN" -eq 0 ]; then
+      out="$(repo add -A 2>&1 && repo commit -q -m "sync from $(uname -n)" 2>&1)" || {
+        error "git commit failed; git said:"; say "$out" | indent >&2; return 1; }
+    fi
+  fi
+
+  upstream="$(repo rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>/dev/null)" || {
+    say "git     no remote branch is tracked; changes are committed locally only"
+    return 0
+  }
+  if [ "$DRY_RUN" -eq 1 ]; then
+    say "would pull from and push to $upstream"
+    return 0
+  fi
+
+  remote_before="$(repo rev-parse '@{u}')"
+  if ! out="$(repo pull -q --rebase 2>&1)"; then
+    if rebase_in_progress; then
+      files="$(repo diff --name-only --diff-filter=U)"
+      repo rebase --abort >/dev/null 2>&1
+      error "conflict: this computer and $upstream both changed:"
+      say "$files" | indent >&2
+      error "your local version is kept and committed; nothing was pushed."
+      error "to resolve: cd $AGENTS_HOME && git pull --rebase, fix the files,"
+      error "            git add them, git rebase --continue, then run agents-sync again"
+    else
+      error "could not reach or pull from $upstream; local changes stay committed. git said:"
+      say "$out" | indent >&2
+    fi
+    return 1
+  fi
+  remote_after="$(repo rev-parse '@{u}')"
+  [ "$remote_before" = "$remote_after" ] ||
+    did pull "$(repo rev-list --count "$remote_before..$remote_after") new commit(s) from $upstream"
+
+  ahead="$(repo rev-list --count '@{u}..HEAD')"
+  if [ "$ahead" -gt 0 ]; then
+    out="$(repo push -q 2>&1)" || {
+      error "push to $upstream failed; git said:"; say "$out" | indent >&2; return 1; }
+    did push "$ahead commit(s) to $upstream"
+  fi
+}
+
+cmd_sync() {
+  local rc=0
+  git_sync || rc=1
+  # Link even after a failed sync, so local skills stay usable. A dry run of
+  # sync can't know what a pull would bring, so it doesn't guess at links.
+  [ "$DRY_RUN" -eq 1 ] || cmd_link || rc=1
+  return "$rc"
+}
+
+# ----------------------------------------------------------------- timer ---
+
+# timer on|off: a systemd user timer that runs sync by itself.
+cmd_timer() {
+  local units="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+  case "$1" in on|off) ;; *) usage >&2; return 2 ;; esac
+  command -v systemctl >/dev/null 2>&1 || {
+    error "systemd was not found on this computer. Use cron instead, for example:"
+    error "  */15 * * * * $AGENTS_HOME/bin/agents-sync"
+    return 1
+  }
+
+  if [ "$1" = off ]; then
+    did remove "$units/agents-sync.timer and agents-sync.service"
+    [ "$DRY_RUN" -eq 1 ] && return 0
+    systemctl --user disable --now agents-sync.timer
+    rm -f "$units/agents-sync.timer" "$units/agents-sync.service"
+    systemctl --user daemon-reload
+    return
+  fi
+
+  did write "$units/agents-sync.timer and agents-sync.service (sync 2 min after login, then every 15 min)"
+  [ "$DRY_RUN" -eq 1 ] && return 0
+  mkdir -p "$units" || return 1
+  cat > "$units/agents-sync.service" <<EOF
+[Unit]
+Description=Sync ~/.agents and refresh skill links
+
+[Service]
+Type=oneshot
+ExecStart=$AGENTS_HOME/bin/agents-sync
+EOF
+  cat > "$units/agents-sync.timer" <<EOF
+[Unit]
+Description=Run agents-sync regularly
+
+[Timer]
+OnStartupSec=2min
+OnUnitActiveSec=15min
+
+[Install]
+WantedBy=timers.target
+EOF
+  systemctl --user daemon-reload && systemctl --user enable --now agents-sync.timer
+}
+
+# ------------------------------------------------------------------ main ---
+
+usage() {
+  cat <<EOF
+usage: agents-sync [-n] [command]
+
+  sync           (default) commit local changes, pull, push, then link
+  link           link every skill into the harnesses that need it, prune dead links
+  dedupe         replace real copies of shared skills that are identical to the
+                 shared version (the copies are moved to a backup folder)
+  timer on|off   run sync by itself: 2 minutes after login, then every 15 minutes
+  -n             dry run: show what would change, change nothing
+EOF
+}
+
+main() {
+  local command="" arg=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      -n|--dry-run) DRY_RUN=1 ;;
+      -h|--help) usage; return 0 ;;
+      -*) usage >&2; return 2 ;;
+      *)
+        if [ -z "$command" ]; then command="$1"
+        elif [ -z "$arg" ]; then arg="$1"
+        else usage >&2; return 2; fi ;;
+    esac
+    shift
+  done
+  [ -z "$arg" ] || [ "$command" = timer ] || { usage >&2; return 2; }
+
+  case "${command:-sync}" in
+    sync) cmd_sync ;;
+    link) cmd_link ;;
+    dedupe) cmd_dedupe ;;
+    timer) cmd_timer "$arg" ;;
+    *) usage >&2; return 2 ;;
+  esac
+}
+
+# One line on purpose: bash has then read the whole script before running it,
+# so a pull that updates this file can't affect the run in progress.
+main "$@"; exit $?

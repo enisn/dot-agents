@@ -1,0 +1,7 @@
+interface:
+  display_name: "UI/UX Research First"
+  short_description: "Research flows and components before UI coding"
+  default_prompt: "Use $ui-ux-research-first to research this interface and gate implementation on the findings."
+
+policy:
+  allow_implicit_invocation: true

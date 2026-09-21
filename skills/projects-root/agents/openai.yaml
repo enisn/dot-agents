@@ -1,0 +1,4 @@
+interface:
+  display_name: "Projects Root"
+  short_description: "Create projects in the local Projects folder"
+  default_prompt: "Use $projects-root to create this project in my default Projects folder."
