@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# delegate: run a one-shot prompt on agy (Gemini) or glm (ZCode) and check its output files.
+set -euo pipefail
+
+usage() {
+  cat <<'U'
+Usage: delegate <agy|glm> [options] -- <prompt>
+       delegate <agy|glm> [options] < prompt.txt
+
+Options:
+  --model <id>      agy only: model id (see `agy models`). Default gemini-3.8-flash-medium.
+  --cwd <dir>       Working directory for the agent. Default: a new temp directory.
+  --timeout <sec>   Kill the run after this many seconds. Default 600.
+  --expect <file>   Output file the agent must produce (repeatable). Exit 3 if missing or empty.
+  -h, --help        Show this help.
+
+agy runs with --dangerously-skip-permissions and glm runs in its default yolo mode,
+so point --cwd at a throwaway or git-tracked directory.
+U
+}
+
+[ $# -ge 1 ] || { usage >&2; exit 2; }
+case "$1" in -h|--help) usage; exit 0;; esac
+tool=$1; shift
+case "$tool" in agy|glm) ;; *) echo "delegate: unknown tool '$tool' (use agy or glm)" >&2; exit 2;; esac
+
+model=gemini-3.8-flash-medium cwd="" timeout_s=600 expect=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --model) model=$2; shift 2;;
+    --cwd) cwd=$2; shift 2;;
+    --timeout) timeout_s=$2; shift 2;;
+    --expect) expect+=("$2"); shift 2;;
+    -h|--help) usage; exit 0;;
+    --) shift; break;;
+    *) echo "delegate: unknown option '$1'" >&2; usage >&2; exit 2;;
+  esac
+done
+
+if [ $# -gt 0 ]; then prompt="$*"; else prompt=$(cat); fi
+[ -n "$prompt" ] || { echo "delegate: empty prompt" >&2; exit 2; }
+
+[ -n "$cwd" ] || cwd=$(mktemp -d "${TMPDIR:-/tmp}/delegate.XXXXXX")
+mkdir -p "$cwd"
+
+if [ ${#expect[@]} -gt 0 ]; then
+  prompt="$prompt
+
+Do not end your turn until every subagent has finished and these files exist: ${expect[*]}. Print their final absolute paths."
+fi
+
+echo "delegate: $tool in $cwd (timeout ${timeout_s}s)" >&2
+status=0
+if [ "$tool" = agy ]; then
+  (cd "$cwd" && timeout "$timeout_s" agy --dangerously-skip-permissions --model "$model" -p "$prompt") || status=$?
+else
+  (cd /tmp && timeout "$timeout_s" zcli --cwd "$cwd" -p "$prompt") || status=$?
+fi
+[ "$status" -eq 124 ] && echo "delegate: timed out after ${timeout_s}s" >&2
+
+missing=0
+for f in "${expect[@]}"; do
+  if [ -s "$f" ]; then echo "delegate: ok      $f ($(stat -c %s "$f") bytes)" >&2
+  else echo "delegate: MISSING $f" >&2; missing=1; fi
+done
+[ "$missing" -eq 0 ] || exit 3
+exit "$status"
