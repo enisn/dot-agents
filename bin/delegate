@@ -54,7 +54,7 @@ status=0
 if [ "$tool" = agy ]; then
   (cd "$cwd" && timeout "$timeout_s" agy --dangerously-skip-permissions --model "$model" -p "$prompt") || status=$?
 else
-  (cd /tmp && timeout "$timeout_s" zcli --cwd "$cwd" -p "$prompt") || status=$?
+  (cd /tmp && timeout "$timeout_s" zcode --cwd "$cwd" -p "$prompt") || status=$?
 fi
 [ "$status" -eq 124 ] && echo "delegate: timed out after ${timeout_s}s" >&2
 
