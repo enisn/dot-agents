@@ -174,4 +174,5 @@ If the `volobox_volobox` MCP server is unavailable or errors out, fall back to t
 
 When sending a CRM-related message or alert to the team on Volobox, use the **`Volobox🥷🏻 Frontier Team`** channel:
 - **Conversation ID:** `3a25249f-dea1-42d6-abb4-7c2dac2f5f57`
-- **MCP Action:** `volobox_call_action` with `id: "conversations.conversationMessaging.send"` and `body: { "conversationId": "3a25249f-dea1-42d6-abb4-7c2dac2f5f57", "body": "..." }`
+- **MCP Action:** `volobox_call_action` with `id: "conversations.conversationMessaging.send"` and `body: { "conversationId": "3a25249f-dea1-42d6-abb4-7c2dac2f5f57", "body": "...", "mentionedUserIds": [...] }`
+- **User Mentions:** Always format mentions in `body` as **`<@USER_UUID>`** (e.g. `<@3a21ce74-ab9b-c90c-72cc-ae0bda5e1a2a>`) **and** pass the same UUIDs in `mentionedUserIds`. Never use plain `@Display Name` (it renders as plain text, not a clickable mention). Get user UUIDs from `app-members` or `volobox_get_team_directory`.
