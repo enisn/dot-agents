@@ -167,3 +167,11 @@ If the `volobox_volobox` MCP server is unavailable or errors out, fall back to t
   - `POST /data/{Entity}/write` → `volobox_write_app_record`
   - `POST /actions/{actionId}/read` → `volobox_read_app_action`
   - `POST /actions/{actionId}/call` → `volobox_call_app_action`
+
+---
+
+## Team Notifications (Volobox Chat)
+
+When sending a CRM-related message or alert to the team on Volobox, use the **`Volobox🥷🏻 Frontier Team`** channel:
+- **Conversation ID:** `3a25249f-dea1-42d6-abb4-7c2dac2f5f57`
+- **MCP Action:** `volobox_call_action` with `id: "conversations.conversationMessaging.send"` and `body: { "conversationId": "3a25249f-dea1-42d6-abb4-7c2dac2f5f57", "body": "..." }`

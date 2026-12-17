@@ -64,3 +64,9 @@ Do **not** embed the full dashboard inline with `<agent-embed>` (keep it standal
    - Bizden cevap bekleyen müşteriler (varsa)
    - Bugün follow-up zamanı gelen deal'ler
    - CRM'e işlenmemiş yeni e-posta hareketi (varsa)
+
+## Team Notifications (Volobox Chat)
+
+When sending a CRM-related message or alert to the team on Volobox, use the **`Volobox🥷🏻 Frontier Team`** channel:
+- **Conversation ID:** `3a25249f-dea1-42d6-abb4-7c2dac2f5f57`
+- **MCP Action:** `volobox_call_action` with `id: "conversations.conversationMessaging.send"` and `body: { "conversationId": "3a25249f-dea1-42d6-abb4-7c2dac2f5f57", "body": "..." }`
